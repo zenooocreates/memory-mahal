@@ -1,0 +1,90 @@
+/* core.js: memory engine, saving, sounds, voice, small helpers */
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m])), nl=s=>esc(s).replace(/\n/g,'<br>');
+const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}, pickN=(a,n)=>shuf(a).slice(0,n), one=a=>a[Math.random()*a.length|0];
+const DAY=864e5, now=()=>Date.now()+(+localStorage.gkShift||0), dkey=(t=now())=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}, dnum=k=>Math.round(new Date(k+'T00:00').getTime()/DAY);
+const plur=(n,w,p)=>n+' '+(n===1?w:p||w+'s');
+/* ---------- data ---------- */
+const FL=DATA.floors, ROOMS=DATA.rooms, RM={}, FACT={}, QM={}, QR={};
+ROOMS.forEach((r,i)=>{RM[r.id]=r;r.i=i;r.facts=[];r.C.forEach(c=>{const f={id:c[0],r:r.id,k:'C',e:c[1],p:c[2],a:c[3],x:c[4],n:c[5],s:c[6]||[]};FACT[f.id]=f;r.facts.push(f)});r.T.forEach((t,ti)=>t.r.forEach(x=>{const f={id:x[0],r:r.id,k:'T',t,p:x[1],a:x[2],n:x[3]};FACT[f.id]=f;r.facts.push(f)}))});
+const TI='MGSO';
+QB.q.forEach(q=>{const o={id:q[0],y:q[1],t:q[2],T:TI[q[3]],r:ROOMS[q[4]].id,q:q[5],o:q[6],a:q[7],w:q[8],k:q[9]||null,D:q[10]||'',fl:q[11],n:q[12]};QM[o.id]=o;(QR[o.r]=QR[o.r]||[]).push(o)});
+QB.q=null; const PAPERS=QB.p, FN=Object.fromEntries(FL.map(f=>[f[0],{id:f[0],n:f[1],e:f[2],rooms:ROOMS.filter(r=>r.f===f[0])}]));
+/* ---------- state ---------- */
+let WHO=localStorage.gkWho||'me';
+const fresh=()=>({rev:0,v:1,exam:'2027-09-01',start:dkey(),goal:'t1',f:{},q:{},rm:{},d:{},xp:0,mix:{},ca:[],nw:{},mk:[],set:{snd:1,voice:1,calm:0},best:{},seen:{}});
+let S=fresh();
+const Save={t:0,server:location.protocol.startsWith('http'),
+ async load(){let a=null,b=null;try{b=JSON.parse(localStorage['gk_'+WHO]||'null')}catch(e){}if(this.server)try{const r=await fetch('/api/state?p='+WHO,{cache:'no-store'});if(r.ok)a=await r.json()}catch(e){}const s=a&&b?(a.rev>=b.rev?a:b):a||b;S=Object.assign(fresh(),s||{});S.set=Object.assign(fresh().set,S.set);return!!s},
+ soon(){clearTimeout(this.t);this.t=setTimeout(()=>this.now(),500)},
+ async now(){clearTimeout(this.t);S.rev++;const t=JSON.stringify(S);try{localStorage['gk_'+WHO]=t}catch(e){}if(this.server)try{const r=await fetch('/api/state?p='+WHO,{method:'POST',headers:{'X-App':'ssc-gk'},body:t,keepalive:t.length<6e4});if(r.status===409){const j=await r.json();this.clash=j.rev;UI.toast('This was also opened on another screen. Reload to see the newest progress.')}}catch(e){}}};
+addEventListener('visibilitychange',()=>{if(document.hidden&&Save.t)Save.now();if(!document.hidden)Alive.check()});
+/* is the small helper program (server.py) still running? Without it no picture, film or voice can load. Then say so, and wake up by itself when it is back */
+const Alive={off:false,b:null,
+ async ping(){const c=new AbortController(),g=setTimeout(()=>c.abort(),5000);try{return(await fetch('/api/info',{cache:'no-store',signal:c.signal})).ok}catch(e){return false}finally{clearTimeout(g)}},
+ check(){if(!Save.server)return Promise.resolve(true);return this.b=this.b||(async()=>{let ok=await this.ping();if(!ok&&!this.off){await new Promise(r=>setTimeout(r,700));ok=await this.ping()}this.b=null;if(this.off===ok){this.off=!ok;ok?this.back():this.bar()}return ok})()},
+ bar(){const pc=/^(localhost|127\.)/.test(location.hostname),e=document.createElement('div');e.id='gone';e.setAttribute('role','alert');e.innerHTML=pc?'<b>😴 The app fell asleep</b><span>Pictures, films and the Hindi voice cannot load right now. Open the <b>GK App</b> folder and double-click <b>Start GK App</b>. This page then wakes up by itself. Your progress is safe.</span>':'<b>😴 The computer cannot be reached</b><span>Check that the GK window is open on the computer and that the phone uses the same Wi-Fi. This page then wakes up by itself. Your progress is safe.</span>';document.body.append(e);const f=()=>{if(this.off)this.check().then(()=>setTimeout(f,2000))};setTimeout(f,2000)},
+ async back(){const e=$('#gone');if(e)e.remove();await Save.now();const f=$('#full').firstElementChild;if(!f||f.classList.contains('story')){location.reload();return}for(const k in Films.got)if(k[0]==='>'&&!Films.rd[k.slice(1)])delete Films.got[k];UI.toast('Awake again! Pictures and voice are back.')}};
+addEventListener('pagehide',()=>{if(Save.server)try{navigator.sendBeacon('/api/bye','1')}catch(e){}});
+const today=()=>{const k=dkey();return S.d[k]=S.d[k]||{x:0,q:0,ok:0,f:0,s:0,m:0,e:0,l:0}};
+/* ---------- memory: every fact has a strength (days). Chance you still know it = 0.9 ^ (days gone / strength) ---------- */
+const Mem={
+ left(id){const m=S.f[id];return m?Math.pow(.9,(now()-m[1])/DAY/m[0]):0},          // 0..1
+ dusty(id){const m=S.f[id];return!!m&&this.left(id)<.905},
+ learn(id){if(!S.f[id]){S.f[id]=[.6,now(),0,0];today().l++}},
+ /* how: 2 sure and right, 1 right but guessed, 0 wrong */
+ hit(id,how){const m=S.f[id]||(S.f[id]=[.6,now(),0,0],today().l++,S.f[id]),r=this.left(id);if(how){const early=cl((1-r)/.1,.15,2.2);m[0]=Math.min(150,Math.max(m[2]?m[0]:1,m[0]*(1+(how===2?1.35:.55)*early)));if(!m[2]&&how===2)m[0]=Math.max(m[0],2);m[2]++}else{m[0]=Math.max(.35,m[0]*.28);m[3]++}m[0]=Math.round(m[0]*1e3)/1e3;m[1]=now()},
+ /* the most forgotten first; what SSC has asked, and every card, a little before a plain list row */
+ due(ids){const L=[];for(const i of ids||Object.keys(S.f)){const f=FACT[i];if(!f)continue;const l=this.left(i);if(l<.905)L.push([l+(f.k==='C'||f.n?0:.3),i])}return L.sort((a,b)=>a[0]-b[0]).map(x=>x[1])},
+ room(r){r=typeof r==='string'?RM[r]:r;let k=0,d=0,sum=0;const core=r.core||(r.core=r.facts.filter(f=>f.k==='C'||f.n>0).concat(r.facts.filter(f=>f.k==='T'&&!f.n)).slice(0,Math.max(18,r.facts.filter(f=>f.k==='C'||f.n>0).length)));core.forEach(f=>{const m=S.f[f.id];if(m){k++;const l=this.left(f.id);sum+=l*Math.min(1,.4+m[0]/12);if(l<.905)d++}});
+  const qs=(QR[r.id]||[]).filter(q=>q.T==='M'),need=Math.min(qs.length,40)||1,won=Math.min(need,qs.filter(q=>S.q[q.id]&&S.q[q.id][3]).length),ex=(S.rm[r.id]||{}).e||0;
+  const light=r.f==='cur'&&!qs.length?.6*sum/core.length+.4*ex:.45*sum/core.length+.35*won/need+.2*ex;return{light:cl(light),dust:d,known:k,all:core.length,won,need,seen:k>0||won>0}},
+};
+/* ---------- question history ---------- */
+const Hist={add(q,ok,sure){const h=S.q[q.id]||(S.q[q.id]=[0,0,0,0,0]);h[ok?0:1]++;h[2]=now();h[3]=ok?1:0;h[4]=sure?1:0;const d=today();d.q++;if(ok)d.ok++;if(q.k){if(S.f[q.k]||!ok)Mem.hit(q.k,ok?(sure?2:1):0)}},
+ due(room){return Object.keys(S.q).map(i=>QM[i]).filter(q=>q&&(!room||q.r===room)&&!S.q[q.id][3]&&now()-S.q[q.id][2]>DAY*.6&&q.T!=='O')}};
+function xp(n,why){const a=rank(S.xp);S.xp+=n;today().x+=n;const b=rank(S.xp);if(b.i>a.i)setTimeout(()=>UI.rankUp(b),700);UI.xp&&UI.xp(n)}
+const RANKS=[[0,'Gatekeeper','🗝️'],[300,'Lamp Lighter','🪔'],[900,'Court Student','📜'],[2000,'Storyteller','🪶'],[4000,'Mapmaker','🧭'],[7000,'Court Scholar','🦚'],[11000,'Minister','⚜️'],[17000,'Commander','🛡️'],[25000,'Governor','🏯'],[36000,'Emperor of GK','👑']];
+const rank=x=>{let i=0;RANKS.forEach((r,k)=>{if(x>=r[0])i=k});const n=RANKS[i+1];return{i,n:RANKS[i][1],e:RANKS[i][2],next:n?n[0]:null,p:n?(x-RANKS[i][0])/(n[0]-RANKS[i][0]):1}};
+const streak=()=>{let n=0,k=dnum(dkey());const has=d=>{const x=S.d[new Date(d*DAY+DAY/2).toISOString().slice(0,10)];return x&&x.x>0};if(!has(k))k--;while(has(k)){n++;k--}return n};
+const daysLeft=()=>Math.max(0,dnum(S.exam)-dnum(dkey()));
+/* ---------- score forecast: marks out of 50 in Tier 1 GK ---------- */
+const Score={room(r){const a=(QR[r.id]||[]).filter(q=>q.T!=='O');let w=0,g=0;a.forEach(q=>{const h=S.q[q.id];if(h){const age=(now()-h[2])/DAY,k=Math.pow(.97,age/7);w+=k;g+=k*(h[3]?(h[4]?1:.8):.12)}});const m=Mem.room(r),fact=m.known/m.all*.75;const p=(g+1.4*.27+fact*4)/(w+1.4+(m.known?4:0));return cl(p,.2,.97)},
+ all(){let mk=0,rows=[];ROOMS.forEach(r=>{const w=r.w+(r.f==='cur'?.35:0);const p=this.room(r),att=p>.42?1:.25,g=w*.965*(p*2-(1-p)*.5)*att;mk+=Math.max(0,g);rows.push({r,p,gain:w*(1-p)*2.5})});rows.sort((a,b)=>b.gain-a.gain);const n=Object.keys(S.q).length;return{mk:cl(mk/(ROOMS.reduce((s,r)=>s+r.w+(r.f==='cur'?.35:0),0)/25),0,50),rows,sure:n>400?2:n>120?4:7,n}}};
+/* ---------- real sounds. name: [file, loudness, speed, seconds] (web/sfx, made by _build/gk/sfx.py) ---------- */
+const Real={b:{},L:{pop:['pop',.55],tap:['click',.5],bell:['chime',.6],level:['chime',.8,1.12],right:['ping',.6],shine:['sparkle',.6],magic:['sparkle',.55,1.18],whoosh:['whoosh',.55],sweep:['whoosh',.4,1.25],flip:['whoosh',.3,1.5],fly:['whooshbig',.7],boom:['impact',.9],cannon:['impact',.85,.8],thud:['impact',.4,1.5,.7],stone:['impact',.6,1.3,.9]},
+ get(f){return this.b[f]=this.b[f]||fetch('sfx/'+f+'.mp3').then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).then(a=>new Promise((y,n)=>Snd.ctx().decodeAudioData(a,y,n))).catch(()=>{delete this.b[f];return null})},
+ warm(){new Set(Object.values(this.L).map(v=>v[0])).forEach(f=>this.get(f))},
+ play(n){const v=this.L[n];if(!v)return false;const t=performance.now();this.get(v[0]).then(b=>{if(!b||performance.now()-t>300)return;const c=Snd.ctx(),q=c.createBufferSource(),g=c.createGain(),s=c.currentTime,r=(v[2]||1)*(.96+Math.random()*.08);q.buffer=b;q.playbackRate.value=r;const a=v[1]*(Tape.src?.55:1);g.gain.setValueAtTime(a,s);if(v[3]){g.gain.setValueAtTime(a,s+v[3]*.5);g.gain.linearRampToValueAtTime(0,s+v[3])}q.connect(g).connect(c.destination);q.start(s);if(v[3])q.stop(s+v[3]+.02)});return true}};
+addEventListener('pointerdown',()=>Real.warm(),{once:true,capture:true});
+/* ---------- sounds made in code: only where there is no real one yet ---------- */
+const Snd={c:null,on(){return S.set.snd},ctx(){if(!this.c)this.c=new(window.AudioContext||window.webkitAudioContext)();if(this.c.state==='suspended')this.c.resume();return this.c},
+ tone(f,t=.15,o={}){const c=this.ctx(),s=c.currentTime+(o.at||0),g=c.createGain(),w=c.createOscillator();w.type=o.type||'sine';w.frequency.setValueAtTime(f,s);if(o.to)w.frequency.exponentialRampToValueAtTime(Math.max(20,o.to),s+t);g.gain.setValueAtTime(.0001,s);g.gain.exponentialRampToValueAtTime(o.v||.14,s+(o.in||.008));g.gain.exponentialRampToValueAtTime(.0001,s+t);w.connect(g).connect(c.destination);w.start(s);w.stop(s+t+.03)},
+ noise(t=.4,o={}){const c=this.ctx(),s=c.currentTime+(o.at||0);if(!this.nb){this.nb=c.createBuffer(1,c.sampleRate*2,c.sampleRate);const d=this.nb.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}const b=c.createBufferSource();b.buffer=this.nb;b.loop=true;const f=c.createBiquadFilter();f.type=o.ft||'lowpass';f.Q.value=o.q||.8;f.frequency.setValueAtTime(o.f||900,s);if(o.to)f.frequency.exponentialRampToValueAtTime(o.to,s+t);const g=c.createGain();g.gain.setValueAtTime(.0001,s);g.gain.exponentialRampToValueAtTime(o.v||.2,s+(o.in||.01));g.gain.exponentialRampToValueAtTime(.0001,s+t);b.connect(f).connect(g).connect(c.destination);b.start(s);b.stop(s+t+.05)},
+ play(n,only){if(!this.on())return;try{if(Real.play(n)||only)return;const T=(...a)=>this.tone(...a),N=(...a)=>this.noise(...a);({
+  right(){T(660,.12,{type:'triangle',v:.16});T(990,.2,{type:'triangle',v:.15,at:.08})},wrong(){T(220,.18,{type:'sawtooth',v:.06,to:150});T(160,.25,{type:'triangle',v:.12,at:.08,to:110})},tap(){T(520,.05,{type:'triangle',v:.07})},
+  boom(){N(.9,{f:700,to:60,v:.5});T(90,.7,{to:32,v:.4})},thud(){T(130,.16,{to:60,v:.22});N(.1,{f:500,v:.08})},water(){N(1.2,{ft:'bandpass',f:900,to:1500,q:1.5,v:.07,in:.2})},splash(){N(.6,{ft:'bandpass',f:1800,to:500,v:.2})},wave(){N(2.2,{f:500,to:1200,v:.1,in:.9})},shine(){[1046,1318,1568,2093].forEach((f,i)=>T(f,.5,{at:i*.07,v:.07}))},wind(){N(2.4,{ft:'bandpass',f:400,to:700,q:3,v:.12,in:.8})},bell(){[523,1047,1318].forEach((f,i)=>T(f,1.8,{v:.12/(i+1)}))},fire(){N(1,{ft:'bandpass',f:500,to:1400,v:.12,in:.1});for(let i=0;i<5;i++)N(.05,{ft:'highpass',f:2500,v:.06,at:.1+i*.15})},
+  horse(){[0,.13,.26,.55,.68,.81].forEach(a=>T(190,.06,{at:a,to:90,v:.2,type:'triangle'}))},sword(){T(2400,.5,{to:3400,v:.05,type:'square'});N(.3,{ft:'highpass',f:4000,v:.1})},elephant(){T(320,.8,{type:'sawtooth',to:620,v:.07,in:.15});T(326,.8,{type:'square',to:560,v:.03,in:.15})},train(){T(440,.9,{type:'triangle',v:.07});T(554,.9,{type:'triangle',v:.06});for(let i=0;i<6;i++)N(.09,{f:900,v:.12,at:.4+i*.17})},steps(){for(let i=0;i<7;i++)N(.06,{f:420,v:.13,at:i*.24})},crowd(){N(1.8,{ft:'bandpass',f:700,to:1000,q:1.2,v:.1,in:.5})},cheer(){N(1.8,{ft:'bandpass',f:1200,to:1700,q:.9,v:.15,in:.3});[523,659,784].forEach((f,i)=>T(f,.5,{at:i*.1,v:.08,type:'triangle'}))},crack(){N(.25,{ft:'highpass',f:1500,v:.25});T(140,.2,{to:50,v:.2,at:.03})},rain(){N(2.4,{ft:'highpass',f:2500,v:.05,in:.5})},whoosh(){N(.6,{ft:'bandpass',f:400,to:2600,v:.16,in:.2})},pop(){T(420,.09,{to:900,v:.16})},zap(){T(1400,.18,{to:120,type:'sawtooth',v:.08});N(.12,{ft:'highpass',f:3000,v:.1})},beat(){T(62,.16,{v:.4});T(56,.2,{v:.3,at:.2})},tick(){T(1500,.03,{v:.06,type:'square'})},rocket(){N(2.2,{f:300,to:1500,v:.3,in:.3});T(55,2,{to:110,v:.2})},flip(){N(.16,{ft:'bandpass',f:1800,to:900,v:.1})},magic(){[784,988,1175,1568,1976].forEach((f,i)=>T(f,.35,{at:i*.05,v:.06,type:'triangle'}))},level(){[523,659,784,1047].forEach((f,i)=>T(f,.3,{at:i*.12,v:.14,type:'triangle'}))},sweep(){N(.35,{ft:'bandpass',f:2500,to:900,q:.8,v:.12,in:.08})}
+ }[n]||(()=>{}))()}catch(e){}}};
+/* ---------- the recorded story voice (calm Hindi). Files: web/voice/<story>_<line>.mp3 ---------- */
+const Tape={b:{},f:{},src:null,has(id,i){return typeof VO!=='undefined'&&!!(VO[id]&&VO[id][i])},
+ /* the small sound file of a line; the unpacked sound is 20 times bigger, so only two lines are kept unpacked */
+ file(k){return this.f[k]=this.f[k]||fetch('voice/'+k+'.mp3').then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).catch(e=>{delete this.f[k];throw e})},
+ get(id,i){const k=id+'_'+i;return this.b[k]=this.b[k]||this.file(k).then(a=>new Promise((y,n)=>Snd.ctx().decodeAudioData(a.slice(0),y,n))).catch(e=>{delete this.b[k];throw e})},
+ /* get line i and the next one ready; forget every line of other stories, so a phone never runs out of memory */
+ warm(id,i=0){const L=[id+'_'+i,id+'_'+(i+1)];for(const k in this.b)if(!L.includes(k))delete this.b[k];for(const k in this.f)if(!k.startsWith(id+'_'))delete this.f[k];if(!this.has(id,i))return;this.get(id,i).then(()=>this.has(id,i+1)&&this.b[L[0]]&&this.get(id,i+1)).catch(()=>{}).then(async()=>{for(let j=0;id!=='lk'&&this.has(id,j)&&this.f[L[0]];j++)await this.file(id+'_'+j).catch(()=>{})})},
+ /* say line i from second s on; other() runs if the recording cannot be played */
+ play(id,i,s,other){this.stop();const n=this.n;Voice.busy=true;this.pend=Math.max(0,s);this.warm(id,i);this.get(id,i).then(b=>{if(n!==this.n)return;const c=Snd.ctx(),q=c.createBufferSource(),g=c.createGain();if(s>=b.duration-.05){this.pend=null;Voice.busy=false;return}q.buffer=b;q.connect(g).connect(c.destination);g.gain.value=.9;this.g=g;this.src=q;this.pend=null;this.t0=c.currentTime-s;q.onended=()=>{if(this.src===q){this.src=null;Voice.busy=false}};q.start(0,Math.max(0,s))}).catch(()=>{if(n===this.n){this.pend=null;Voice.busy=false;other&&other()}})},
+ /* seconds of the line already spoken, or null. While the sound is still loading the picture waits for it */
+ at(){if(!this.src)return this.pend;if(Snd.c.state!=='running')return null;const c=Snd.c.currentTime,p=performance.now();if(c!==this.lc){this.lc=c;this.lp=p}else if(p-this.lp>1000)return null;return c-this.t0},n:0,pend:null,
+ stop(){this.n++;this.pend=null;if(this.src){const q=this.src,g=this.g,c=Snd.c;this.src=null;try{g.gain.setTargetAtTime(0,c.currentTime,.02);q.stop(c.currentTime+.12)}catch(e){}}Voice.busy=false}};
+/* ---------- voice ---------- */
+const Voice={busy:false,ok:'speechSynthesis'in window,v:null,pick(){if(!this.ok)return null;const a=speechSynthesis.getVoices();return this.v=a.find(v=>/en[-_]IN/i.test(v.lang)&&/natural|neerja|prabhat|online/i.test(v.name))||a.find(v=>/en[-_]IN/i.test(v.lang))||a.find(v=>/en[-_]GB/i.test(v.lang))||a.find(v=>/^en/i.test(v.lang))},
+ say(t,cb,rate=1){if(!this.ok){cb&&cb();return}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.replace(/[\u{1F000}-\u{1FFFF}\u2600-\u27BF]/gu,'').replace(/ [=>] /g,', '));const v=this.v||this.pick();if(v){u.voice=v;u.lang=v.lang}u.rate=rate;const id=this.id=(this.id||0)+1;this.busy=true;const end=()=>{if(this.id===id){this.busy=false;clearTimeout(this.g);cb&&cb()}};u.onend=end;u.onerror=end;clearTimeout(this.g);this.g=setTimeout(end,3500+t.length*110);speechSynthesis.speak(u)},
+ stop(){Tape.stop();if(this.ok){this.id=(this.id||0)+1;this.busy=false;speechSynthesis.cancel()}}};
+if(Voice.ok){Voice.pick();speechSynthesis.onvoiceschanged=()=>Voice.pick()}
+/* ---------- looking things up ---------- */
+const nz=s=>String(s).toLowerCase().replace(/\(.*?\)/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
+const Know={m:null,build(){this.m=new Map();const add=(k,x)=>{k=nz(k);if(k.length<3)return;if(!this.m.has(k))this.m.set(k,[]);this.m.get(k).push(x)};Object.values(FACT).forEach(f=>{if(f.k==='T'){add(f.p,f);add(f.a,f)}else add(f.a,f)});this.qa=new Map();Object.values(QM).forEach(q=>{if(q.T==='M'||q.T==='G'){const k=nz(q.o[q.a]);if(k.length>2&&!/^(both|only|all|none|neither|\d|i )/.test(k)&&q.q.length<130){if(!this.qa.has(k))this.qa.set(k,[]);this.qa.get(k).push(q)}}})},
+ /* one short line: what is this option actually known for? */
+ of(txt,room,not){if(!this.m)this.build();const k=nz(txt);const a=(this.m.get(k)||[]).filter(f=>f.id!==not);const f=a.sort((x,y)=>(y.r===room)-(x.r===room)||RM[y.r].f===RM[room].f-(RM[x.r].f===RM[room].f)||y.n-x.n)[0];if(f)return{f,s:f.k==='C'?f.p:(nz(f.p)===k?`${f.t.b}: ${f.a}`:`${f.t.a}: ${f.p}`)};const q=(this.qa.get(k)||[]).sort((x,y)=>(y.r===room)-(x.r===room))[0];return q?{q,s:'answer to: '+q.q.replace(/_{3,}/g,'...').replace(/\s+/g,' ')}:null}};

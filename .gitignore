@@ -1,0 +1,4 @@
+# study progress, its backups and the private phone key stay on this computer
+progress/
+__pycache__/
+*.pyc
